@@ -29,11 +29,22 @@
   token: env:GITHUB_PAT
 ```
 
-Клиент: `client/online-plugin.patch` добавляет в `Online/plugin.js` метод `loadSegments`: перед воспроизведением он запрашивает метки, если у провайдера нет своих. Условия:
+Клиент: плагин Lampa `/aniskip.js` (файл `AniSkip/client/aniskip.js`, отдаётся модулем). Он оборачивает `Lampa.Player.play`/`playlist` и подставляет метки в `segments`; `Online/plugin.js` не меняется, `appReplace` и монтирование файлов не нужны. Подключение в `init.conf` (в секции `LampaWeb`; если `customPlugins` уже есть, добавьте элемент в список):
+
+```json
+"customPlugins": [
+  { "url": "{localhost}/aniskip.js", "status": 1, "name": "AniSkip", "author": "" }
+]
+```
+
+Проверка: `curl -s http://localhost:9118/aniskip.js | head -c 120` отдаёт начало JS. Откат: убрать элемент из `customPlugins`.
+
+Условия подстановки (только для источников «онлайн», у которых есть `isonline`):
 
 - есть сезон и номер серии;
-- аниме: жанр «Анимация» и `origin_country` из JP, CN, KR (список в `loadSegments`): запрос с названием и годом (для сезона 2+ год берётся из `air_date` сезона в `object.movie.seasons`);
-- любой сериал: источник карточки TMDB (или есть `tmdb_id`): запрос с `tmdb_id`.
+- аниме: жанр «Анимация» и `origin_country` из JP, CN, KR: запрос с названием и годом (для сезона 2+ год берётся из `air_date` сезона в `movie.seasons`);
+- любой сериал: источник карточки TMDB (или есть `tmdb_id`): запрос с `tmdb_id`;
+- метки провайдера (если он отдаёт свои) приоритетнее.
 
 Метки остальных серий плейлиста подгружаются в фоне после старта (по одной).
 
@@ -45,20 +56,5 @@
 - Поиск аниме по названию нечёткий; при неверном совпадении отладьте через `mal_id`.
 - Фильмы не поддерживаются (нужны сезон и серия).
 - Если в карточке нет `seasons` с `air_date`, для аниме сезона 2+ запрос Shikimori/AniSkip не отправляется (запрос в TheIntroDB остаётся, если есть `tmdb_id`).
+- Плагин зависит от `Lampa.Player.play`/`playlist` и полей `season`/`episode`/`isonline` элемента плеера; при изменении Lampa или `Online/plugin.js` метки могут перестать появляться, плеер при этом работает.
 - Нет настроек в `init.conf`.
-
-## Вариант без правки `Online/plugin.js`: отдельный плагин
-
-Модуль отдаёт клиентский плагин `/aniskip.js` (`AniSkip/client/aniskip.js`). Он оборачивает `Lampa.Player.play`/`playlist` и подставляет метки в `segments`. `appReplace` и монтирование `plugin.js` не нужны.
-
-Подключение в `init.conf`:
-
-```json
-"LampaWeb": {
-  "customPlugins": [
-    { "url": "{localhost}/aniskip.js", "status": 1 }
-  ]
-}
-```
-
-Если ключ `LampaWeb` уже есть, добавьте только `customPlugins` (или элемент в существующий список). Одновременно `appReplace` из секции `online` лучше убрать, чтобы не было двойной подгрузки.
