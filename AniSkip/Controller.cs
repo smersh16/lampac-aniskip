@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -18,6 +19,18 @@ public class AniSkipController : BaseController
 {
     // ponytail: без лимита размера и без TTL, достаточно для личного сервера; ограничить, если вырастет
     static readonly ConcurrentDictionary<string, int> malCache = new();
+
+    /// <summary>Клиентский плагин Lampa: подключается через LampaWeb.customPlugins, правка Online/plugin.js не нужна.</summary>
+    [HttpGet, AllowAnonymous]
+    [Route("aniskip.js")]
+    public ActionResult Plugin()
+    {
+        string file = $"{ModInit.modpath}/client/aniskip.js";
+        if (!System.IO.File.Exists(file))
+            return NotFound();
+
+        return Content(System.IO.File.ReadAllText(file).Replace("{localhost}", host), "application/javascript; charset=utf-8");
+    }
 
     /// <summary>
     /// Метки пропуска в формате SegmentTpl ({"ad":[],"skip":[{"start","end"}]}).

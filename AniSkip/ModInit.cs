@@ -5,8 +5,11 @@ namespace AniSkip;
 
 public class ModInit : IModuleLoaded
 {
+    public static string modpath;
+
     public void Loaded(InitspaceModel baseconf)
     {
+        modpath = baseconf.path;
     }
 
     public void Dispose()

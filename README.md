@@ -46,3 +46,19 @@
 - Фильмы не поддерживаются (нужны сезон и серия).
 - Если в карточке нет `seasons` с `air_date`, для аниме сезона 2+ запрос Shikimori/AniSkip не отправляется (запрос в TheIntroDB остаётся, если есть `tmdb_id`).
 - Нет настроек в `init.conf`.
+
+## Вариант без правки `Online/plugin.js`: отдельный плагин
+
+Модуль отдаёт клиентский плагин `/aniskip.js` (`AniSkip/client/aniskip.js`). Он оборачивает `Lampa.Player.play`/`playlist` и подставляет метки в `segments`. `appReplace` и монтирование `plugin.js` не нужны.
+
+Подключение в `init.conf`:
+
+```json
+"LampaWeb": {
+  "customPlugins": [
+    { "url": "{localhost}/aniskip.js", "status": 1 }
+  ]
+}
+```
+
+Если ключ `LampaWeb` уже есть, добавьте только `customPlugins` (или элемент в существующий список). Одновременно `appReplace` из секции `online` лучше убрать, чтобы не было двойной подгрузки.
