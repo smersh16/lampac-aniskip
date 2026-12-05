@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main, 'fix/**', 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout модуля
+        uses: actions/checkout@v4
+        with:
+          path: module
+
+      - name: Проверка синтаксиса клиентского плагина
+        run: node --check module/AniSkip/client/aniskip.js
+
+      - name: Проверка manifest.json
+        run: python3 -c "import json; json.load(open('module/AniSkip/manifest.json', encoding='utf-8'))"
+
+      - name: Checkout lampac-nextgen
+        uses: actions/checkout@v4
+        with:
+          repository: lampac-nextgen/lampac
+          path: lampac
+
+      - name: Установка .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Сборка модуля в дереве Lampac
+        run: |
+          mkdir -p lampac/Modules
+          cp -r module/AniSkip lampac/Modules/AniSkip
+          dotnet build lampac/Modules/AniSkip/AniSkip.csproj -c Release
+
+      - name: Обновить stable (только main после успешной сборки)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        working-directory: module
+        run: git push origin $GITHUB_SHA:refs/heads/stable --force

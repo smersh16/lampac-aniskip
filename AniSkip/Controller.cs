@@ -115,7 +115,14 @@ public class AniSkipController : BaseController
             {
                 var r = results?.FirstOrDefault(i => (string)i["skipType"] == type);
                 if (r != null)
-                    segments.skip((int)(double)r["interval"]["startTime"], (int)Math.Ceiling((double)r["interval"]["endTime"]));
+                {
+                    int startSec = (int)(double)r["interval"]["startTime"];
+                    int endSec = (int)Math.Ceiling((double)r["interval"]["endTime"]);
+
+                    // отбрасываем пустые и перевёрнутые интервалы (например 0–0)
+                    if (endSec > startSec)
+                        segments.skip(startSec, endSec);
+                }
             }
         }
         catch (Exception)
@@ -154,7 +161,11 @@ public class AniSkipController : BaseController
                     long? end = it.Value<long?>("end_ms");
 
                     // ponytail: end_ms = null (титры до конца серии) -> 86400 с; проверить, как плеер Lampa пропускает за пределы длины
-                    segments.skip((int)(start / 1000), end.HasValue ? (int)Math.Ceiling(end.Value / 1000.0) : 86400);
+                    int startSec = (int)(start / 1000);
+                    int endSec = end.HasValue ? (int)Math.Ceiling(end.Value / 1000.0) : 86400;
+
+                    if (endSec > startSec)
+                        segments.skip(startSec, endSec);
                 }
             }
         }
