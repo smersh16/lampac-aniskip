@@ -20,6 +20,8 @@ public class AniSkipController : BaseController
     // ponytail: без лимита размера и без TTL, достаточно для личного сервера; ограничить, если вырастет
     static readonly ConcurrentDictionary<string, int> malCache = new();
 
+    sealed record Mark(string Type, double Start, double End, double Len);
+
     /// <summary>Клиентский плагин Lampa: подключается через LampaWeb.customPlugins, правка Online/plugin.js не нужна.</summary>
     [HttpGet, AllowAnonymous]
     [Route("aniskip.js")]
@@ -50,9 +52,16 @@ public class AniSkipController : BaseController
 
         var segments = new SegmentTpl();
         bool failed = false;
+        double ripLength = 0;
 
-        if (anime && !await FromAniSkip(segments, title, year, e, mal_id))
-            failed = true;
+        if (anime)
+        {
+            var ani = await FromAniSkip(segments, title, year, e, mal_id);
+            if (!ani.ok)
+                failed = true;
+
+            ripLength = ani.length;
+        }
 
         if (segments.IsEmpty && tmdb_id > 0 && s > 0 && !await FromIntroDb(segments, tmdb_id, s, e))
             failed = true;
@@ -60,12 +69,26 @@ public class AniSkipController : BaseController
         if (segments.IsEmpty && failed)
             return StatusCode(503);
 
-        return ContentTo(JsonConvert.SerializeObject(segments.ToObject() ?? new Dictionary<string, IReadOnlyList<SegmentDto>>()), "application/json; charset=utf-8");
+        var body = new Dictionary<string, object>();
+
+        var obj = segments.ToObject();
+        if (obj != null)
+        {
+            foreach (var kv in obj)
+                body[kv.Key] = kv.Value;
+
+            // эталонная длина рипа (мс): плеер Lampa по ней подгоняет метки под реальную длину файла (Segments.adjust на loadeddata)
+            if (ripLength > 0)
+                body["duration_ms"] = (long)Math.Round(ripLength * 1000);
+        }
+
+        return ContentTo(JsonConvert.SerializeObject(body), "application/json; charset=utf-8");
     }
 
     #region FromAniSkip
     // false: сбой сети/разбора; true: ответ получен (меток может не быть)
-    async Task<bool> FromAniSkip(SegmentTpl segments, string title, int year, int e, int mal_id)
+    // length: длина рипа (с), к которому приведены метки; 0 — неизвестна
+    async Task<(bool ok, double length)> FromAniSkip(SegmentTpl segments, string title, int year, int e, int mal_id)
     {
         int mal = mal_id;
 
@@ -77,7 +100,7 @@ public class AniSkipController : BaseController
             {
                 string shiki = await Http.Get($"https://shikimori.io/api/animes?limit=5&search={HttpUtility.UrlEncode(title)}", timeoutSeconds: 8);
                 if (shiki == null)
-                    return false;
+                    return (false, 0);
 
                 try
                 {
@@ -90,7 +113,7 @@ public class AniSkipController : BaseController
                 }
                 catch (Exception)
                 {
-                    return false;
+                    return (false, 0);
                 }
 
                 if (mal > 0)
@@ -99,38 +122,64 @@ public class AniSkipController : BaseController
         }
 
         if (mal <= 0)
-            return true;
+            return (true, 0);
 
         // statusCodeOK: false, потому что «меток нет» AniSkip отдаёт как 404 с телом
         string json = await Http.Get($"https://api.aniskip.com/v2/skip-times/{mal}/{e}?types=op&types=ed&types=recap&episodeLength=0", timeoutSeconds: 8, statusCodeOK: false);
         if (json == null)
-            return false;
+            return (false, 0);
+
+        double rip = 0;
 
         try
         {
             var results = JObject.Parse(json)["results"] as JArray;
 
-            // episodeLength=0 возвращает метки от разных рипов; берём первую каждого типа
+            var items = (results ?? new JArray())
+                .Select(i => new Mark((string)i["skipType"], (double)i["interval"]["startTime"], (double)i["interval"]["endTime"], i["episodeLength"]?.Value<double?>() ?? 0))
+                .ToList();
+
+            // episodeLength=0 возвращает метки от разных рипов. Берём рип, где есть и заставка, и титры (метки согласованы),
+            // иначе рип заставки, иначе любой с известной длиной
+            rip = items.Where(i => i.Type == "op" && i.Len > 0 && items.Any(x => x.Type == "ed" && Math.Abs(x.Len - i.Len) < 1)).Select(i => i.Len).FirstOrDefault();
+            if (rip == 0)
+                rip = items.Where(i => i.Type == "op" && i.Len > 0).Select(i => i.Len).FirstOrDefault();
+            if (rip == 0)
+                rip = items.Where(i => i.Len > 0).Select(i => i.Len).FirstOrDefault();
+
             foreach (string type in new[] { "op", "ed", "recap" })
             {
-                var r = results?.FirstOrDefault(i => (string)i["skipType"] == type);
-                if (r != null)
-                {
-                    int startSec = (int)(double)r["interval"]["startTime"];
-                    int endSec = (int)Math.Ceiling((double)r["interval"]["endTime"]);
+                var r = items
+                    .Where(i => i.Type == type)
+                    .OrderBy(i => rip > 0 && Math.Abs(i.Len - rip) < 1 ? 0 : 1)
+                    .FirstOrDefault();
 
-                    // отбрасываем пустые и перевёрнутые интервалы (например 0–0)
-                    if (endSec > startSec)
-                        segments.skip(startSec, endSec);
+                if (r == null)
+                    continue;
+
+                double start = r.Start, end = r.End;
+
+                // метка из другого рипа: титры привязаны к концу файла, переносим их в рип заставки
+                if (type == "ed" && rip > 0 && r.Len > 0 && Math.Abs(r.Len - rip) >= 1)
+                {
+                    start = rip - (r.Len - r.Start);
+                    end = rip - (r.Len - r.End);
                 }
+
+                int startSec = Math.Max(0, (int)start);
+                int endSec = (int)Math.Ceiling(end);
+
+                // отбрасываем пустые и перевёрнутые интервалы (например 0–0)
+                if (endSec > startSec)
+                    segments.skip(startSec, endSec);
             }
         }
         catch (Exception)
         {
-            return false;
+            return (false, 0);
         }
 
-        return true;
+        return (true, segments.IsEmpty ? 0 : rip);
     }
     #endregion
 
